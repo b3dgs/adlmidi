@@ -17,6 +17,8 @@
 
 #include "adlmidi_formats.h"
 
+#include <algorithm>
+#include <array>
 #include <cstring>
 
 namespace adlmidi_formats
@@ -36,8 +38,8 @@ struct Extension
     Format second;
 };
 
-const Extension EXTENSIONS[] =
-{
+const std::array<Extension, 14> EXTENSIONS =
+{{
     {"cmf", CMF, CMF},
     {"gmf", GMF, GMF},
     {"hmi", HMI, HMP},
@@ -52,15 +54,15 @@ const Extension EXTENSIONS[] =
     {"smf", SMF, RMI},
     {"wlf", IMF, IMF},
     {"xmi", XMI, XMI}
-};
+}};
 
 const char ALL_EXTENSIONS[] = "cmf gmf hmi hmp imf kar klm mid midi mus rmi smf wlf xmi";
 
 /** Data bytes of the MIDI channel events, by the high nibble of their status (libADLMIDI). */
-const uint8_t EVENT_SIZES[16] = {0, 0, 0, 0, 0, 0, 0, 0, 2, 2, 2, 2, 1, 1, 2, 0};
+const std::array<uint8_t, 16> EVENT_SIZES = {{0, 0, 0, 0, 0, 0, 0, 0, 2, 2, 2, 2, 1, 1, 2, 0}};
 
 /** Data bytes of the system events read as such, by the low nibble of their status (libADLMIDI). */
-const uint8_t SYSTEM_SIZES[16] = {0, 1, 2, 1, 0, 0, 0, 0, 2, 2, 2, 2, 2, 2, 2, 2};
+const std::array<uint8_t, 16> SYSTEM_SIZES = {{0, 1, 2, 1, 0, 0, 0, 0, 2, 2, 2, 2, 2, 2, 2, 2}};
 
 /** Most tracks of an HMP file (libADLMIDI). */
 const uint32_t HMP_MAX_TRACKS = 32;
@@ -873,14 +875,8 @@ bool allowed(const std::string & extension, Format format)
 
 bool known(const std::string & extension)
 {
-    for (const Extension & entry : EXTENSIONS)
-    {
-        if (extension == entry.extension)
-        {
-            return true;
-        }
-    }
-    return false;
+    return std::any_of(EXTENSIONS.begin(), EXTENSIONS.end(),
+                       [&extension](const Extension & entry) { return extension == entry.extension; });
 }
 
 const char * name(Format format)

@@ -30,6 +30,7 @@
 
 #include <adlmidi.h>
 
+#include <array>
 #include <cstdio>
 #include <cstring>
 #include <exception>
@@ -54,7 +55,7 @@ namespace
 const double TICK_FRAMES_MAX = 512.0;
 
 /** The emulators of libADLMIDI, by ADLMIDI_DECODER_EMULATOR_*. */
-const int EMULATORS[] = {ADLMIDI_EMU_NUKED, ADLMIDI_EMU_DOSBOX, ADLMIDI_EMU_OPAL};
+const std::array<int, 3> EMULATORS = {{ADLMIDI_EMU_NUKED, ADLMIDI_EMU_DOSBOX, ADLMIDI_EMU_OPAL}};
 
 /** Samples rendered at once, ADLMIDI_DECODER_CHANNELS per frame. */
 const int RENDER_SAMPLES = 2048;
@@ -73,12 +74,11 @@ std::mutex & creationLock()
 std::string lower(const std::string & text)
 {
     std::string result(text);
-    for (std::string::size_type i = 0; i < result.size(); i++)
+    for (char & c : result)
     {
-        const char c = result[i];
         if (c >= 'A' && c <= 'Z')
         {
-            result[i] = static_cast<char>(c - 'A' + 'a');
+            c = static_cast<char>(c - 'A' + 'a');
         }
     }
     return result;
@@ -215,7 +215,7 @@ void advance(ADL_MIDIPlayer * player, int rate, int64_t limit, Timeline & timeli
     const double maximum = TICK_FRAMES_MAX / rate;
     timeline.step = timeline.delay < maximum ? timeline.delay : maximum;
     timeline.carry += rate * timeline.step;
-    int64_t frames = static_cast<int64_t>(timeline.carry);
+    auto frames = static_cast<int64_t>(timeline.carry);
     timeline.carry -= static_cast<double>(frames);
     if (frames > limit - timeline.total)
     {
@@ -239,13 +239,13 @@ bool checkSong(adlmidi_decoder * decoder, int song)
 
 extern "C" {
 
-ADLMIDI_DECODER_API adlmidi_decoder_t * adlmidi_decoder_open(const char * name, const void * data, int size,
+ADLMIDI_DECODER_API adlmidi_decoder_t * adlmidi_decoder_open(const char * name, const void * data, int size, // NOSONAR: the C API
                                                             int bank, const void * bank_data, int bank_size,
                                                             int rate, int emulator, char * error,
                                                             int error_size)
 {
     copyError("", error, error_size);
-    if (name == nullptr || name[0] == '\0' || std::strlen(name) > ADLMIDI_DECODER_MAX_NAME)
+    if (name == nullptr || name[0] == '\0' || std::memchr(name, '\0', ADLMIDI_DECODER_MAX_NAME + 1) == nullptr)
     {
         copyError("invalid file name", error, error_size);
         return nullptr;
@@ -271,7 +271,7 @@ ADLMIDI_DECODER_API adlmidi_decoder_t * adlmidi_decoder_open(const char * name, 
         copyError("invalid emulator: " + std::to_string(emulator), error, error_size);
         return nullptr;
     }
-    adlmidi_decoder * decoder = nullptr;
+    std::unique_ptr<adlmidi_decoder> decoder;
     try
     {
         const std::string extension = extensionOf(name);
@@ -280,7 +280,7 @@ ADLMIDI_DECODER_API adlmidi_decoder_t * adlmidi_decoder_open(const char * name, 
             copyError(std::string("not an extension of a music format: ") + name, error, error_size);
             return nullptr;
         }
-        const unsigned char * bytes = static_cast<const unsigned char *>(data);
+        const auto * bytes = static_cast<const unsigned char *>(data);
         std::string reason;
         const adlmidi_formats::Format format = adlmidi_formats::detect(bytes, static_cast<size_t>(size), reason);
         if (format == adlmidi_formats::UNKNOWN)
@@ -301,11 +301,11 @@ ADLMIDI_DECODER_API adlmidi_decoder_t * adlmidi_decoder_open(const char * name, 
             return nullptr;
         }
 
-        decoder = new adlmidi_decoder();
+        decoder.reset(new adlmidi_decoder()); // NOSONAR
         decoder->music.assign(bytes, bytes + size);
         if (bank_data != nullptr)
         {
-            const unsigned char * bankBytes = static_cast<const unsigned char *>(bank_data);
+            const auto * bankBytes = static_cast<const unsigned char *>(bank_data);
             decoder->bankData.assign(bankBytes, bankBytes + bank_size);
         }
         decoder->format = format;
@@ -320,13 +320,12 @@ ADLMIDI_DECODER_API adlmidi_decoder_t * adlmidi_decoder_open(const char * name, 
         if (player == nullptr)
         {
             copyError(message + ": " + name, error, error_size);
-            delete decoder;
             return nullptr;
         }
         decoder->player.reset(player);
         const int songs = adl_getSongsCount(player);
         decoder->songs = songs < 1 ? 1 : songs;
-        return decoder;
+        return decoder.release();
     }
     catch (const std::exception & exception)
     {
@@ -336,7 +335,6 @@ ADLMIDI_DECODER_API adlmidi_decoder_t * adlmidi_decoder_open(const char * name, 
     {
         copyError("cannot open", error, error_size);
     }
-    delete decoder;
     return nullptr;
 }
 
@@ -512,7 +510,7 @@ ADLMIDI_DECODER_API const char * adlmidi_decoder_error(const adlmidi_decoder_t *
 
 ADLMIDI_DECODER_API void adlmidi_decoder_close(adlmidi_decoder_t * decoder)
 {
-    delete decoder;
+    delete decoder; // NOSONAR: the handle of the C API
 }
 
 ADLMIDI_DECODER_API const char * adlmidi_decoder_extensions(void)
