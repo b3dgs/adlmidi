@@ -1,0 +1,8 @@
+/* Symbols the shared library exports on Linux and Android: the decoder API and the JNI functions. */
+{
+  global:
+    adlmidi_decoder_*;
+    Java_com_b3dgs_adlmidi_*;
+  local:
+    *;
+};
