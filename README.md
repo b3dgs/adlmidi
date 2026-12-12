@@ -137,6 +137,14 @@ parsers of libADLMIDI read them.
 libADLMIDI does not accept contributions written by AI agents: a defect found there is reported to the maintainer
 of this repository, who reports it upstream.
 
+## Quality
+
+[`.github/workflows/sonar.yml`](.github/workflows/sonar.yml) builds the library, runs both test suites and sends the
+Java binding, the C API and the decoder to [SonarCloud](https://sonarcloud.io/project/overview?id=b3dgs_adlmidi)
+(settings in [`sonar-project.properties`](sonar-project.properties)). The imported code under `third_party/` is
+excluded. It needs the `SONAR_TOKEN` secret of the b3dgs organization; without it the analysis is skipped. The
+SonarCloud project must not use "Automatic Analysis", which does not read C and C++.
+
 ## Release
 
 CI builds every platform on each push and pull request. A push to `main` publishes a snapshot, a tag `vX.Y.Z`
