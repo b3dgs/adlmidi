@@ -53,7 +53,7 @@ final class NativeLibrary
     /** The {@code os.arch} values of 32-bit x86. */
     private static final List<String> X86 = Arrays.asList("x86", "i386", "i486", "i586", "i686");
     /** The {@code os.arch} values of 32-bit ARM (hard-float on Linux). */
-    private static final List<String> ARM32 = Arrays.asList("arm", "arm32", "armv7l", "armhf");
+    private static final List<String> ARM32 = Arrays.asList("arm", ARM32_FOLDER, "armv7l", "armhf");
     private static final int BUFFER_SIZE = 65536;
     private static final Object LOCK = new Object();
     private static boolean loaded;
