@@ -12,8 +12,8 @@ Android. It holds:
 - a C decoder API without any audio output and without file access
   ([`native/include/adlmidi_decoder.h`](native/include/adlmidi_decoder.h));
 - its JNI binding, the Java class `com.b3dgs.adlmidi.AdlMidi`;
-- the build of the native library for Linux (x64, arm64), macOS (universal), Windows (x64) and Android
-  (arm64-v8a, armeabi-v7a, x86_64), published to Maven Central.
+- the build of the native library for Linux (x64, arm64, ARM32, x86), macOS (universal), Windows (x64, x86, arm64)
+  and Android (arm64-v8a, armeabi-v7a, x86_64), published to Maven Central.
 
 It reads every music format of libADLMIDI 1.6.2.1: Standard MIDI Files (MID, KAR, SMF) and their RIFF form (RMI),
 XMIDI (XMI, several songs per file), DMX MUS (Doom) and EA MUS, HMI and HMP, GMF, Creative Music File (CMF), and the
@@ -25,15 +25,22 @@ Version 2.0.0 replaces the 1.x line of this repository, a 2018 fork of libADLMID
 
 ## Use
 
-Maven coordinates: `com.b3dgs:adlmidi` (Java 11 or later), plus the native library of each target platform:
+Maven coordinates: `com.b3dgs:adlmidi` (Java 21 or later), plus the native library of each target platform:
 
-| Platform | Classifier |
-|---|---|
-| Linux x64 (glibc 2.28 or later) | `natives-linux` |
-| Linux arm64 (glibc 2.28 or later) | `natives-linux-arm64` |
-| macOS 11 or later (x64 and arm64) | `natives-macos` |
-| Windows x64 | `natives-windows` |
-| Android (API 26 or later) | `android`, type `aar` (holds the Java classes too) |
+| Platform | Natives folder | Classifier |
+|---|---|---|
+| Linux x64 (glibc 2.28 or later) | `linux-x64` | `natives-linux` |
+| Linux arm64 (glibc 2.28 or later) | `linux-arm64` | `natives-linux-arm64` |
+| Linux ARM32 (ARMv7 hard-float, glibc 2.31 or later) | `linux-arm32` | `natives-linux-arm32` |
+| Linux x86 (32-bit, i686, glibc 2.28 or later) | `linux-x86` | `natives-linux-x86` |
+| macOS 11 or later (x64 and arm64) | `macos` | `natives-macos` |
+| Windows x64 | `windows-x64` | `natives-windows` |
+| Windows x86 (32-bit) | `windows-x86` | `natives-windows-x86` |
+| Windows arm64 (Windows 10 or later) | `windows-arm64` | `natives-windows-arm64` |
+| Android (API 26 or later) | `android/<abi>` | `android`, type `aar` (holds the Java classes too) |
+
+The JVM chooses the folder from `os.name` and `os.arch`: `x86`, `i386` to `i686` are x86; `arm`, `arm32`, `armv7l` and
+`armhf` are ARM32 (a 32-bit ARM JVM of Linux is hard-float).
 
 ```xml
 <dependency>
@@ -57,7 +64,9 @@ implementation 'com.b3dgs:adlmidi:2.0.0:android@aar'
 
 On desktop the library is extracted from the natives JAR once, to
 `${java.io.tmpdir}/b3dgs-adlmidi-<version>-<platform>/`. The system property `com.b3dgs.adlmidi.library` gives the
-path of a library to load instead. On Android the AAR puts it in the APK and `System.loadLibrary` loads it.
+path of a library to load instead. On Android the AAR puts it in the APK and `System.loadLibrary` loads it. The
+classes are Java 21 class files that use only APIs of Android API 26 (JNI, no `java.lang.foreign`): the D8 dexer of
+the Android build reads them (checked with D8 of the build tools 36, `--min-api 26`).
 
 ```java
 byte[] data = Files.readAllBytes(Path.of("music.mid"));
@@ -101,20 +110,34 @@ The C API is the same (`adlmidi_decoder_open`, `_play`, `_read`, `_frames`, `_cl
 
 ## Build
 
-Needs CMake 3.16, a C99 and C++11 compiler and a JDK (for `jni.h`); Maven 3.9 and JDK 17 or later for the Java part.
+Needs CMake 3.16, a C99 and C++11 compiler and a JDK (for `jni.h`); Maven 3.9 and JDK 21 or later for the Java part.
 
 ```sh
 scripts/build-native.sh natives/linux-x64                      # build/libadlmidi.so, runs the C test
 mvn -B verify                                                   # Java tests on build/libadlmidi.so
 ```
 
-- Options: `-DADLMIDI_JNI=OFF` (C library only), `-DADLMIDI_TESTS=OFF`.
+- Options: `-DADLMIDI_JNI=OFF` (C library only), `-DADLMIDI_TESTS=OFF`. The environment variable `BUILD_DIR` gives
+  `build-native.sh` another build folder than `build/` (then `mvn -B verify -Dadlmidi.library=<path>`).
+- CI builds every Linux library in a manylinux container (`scripts/build-linux-container.sh`, glibc 2.28; 2.31 for
+  ARM32, whose container runs on x64 under QEMU). On a Linux x64 machine, ARM32 and x86 also cross-compile with the
+  GNU cross compilers of Debian or Ubuntu (`g++-arm-linux-gnueabihf` and `qemu-user`, or `g++-i686-linux-gnu`):
+  `scripts/build-native.sh natives/linux-arm32 -DCMAKE_TOOLCHAIN_FILE=scripts/toolchain-linux-arm32.cmake`
+  (`linux-x86` the same). The C test then runs under QEMU (ARM32) or through the 32-bit loader (x86); the library
+  needs the glibc of the machine that built it.
 - Android: add `-DCMAKE_TOOLCHAIN_FILE=$NDK/build/cmake/android.toolchain.cmake -DANDROID_ABI=<abi>
   -DANDROID_PLATFORM=android-26 -DANDROID_STL=c++_static`.
 - On macOS use `mvn -B verify -Pmacos`, on Windows `-Pwindows`, or give `-Dadlmidi.library=<path>`.
 - `mvn -B package -Pnatives -Dnatives.dir=<folder>` packages the natives JARs, the AAR and the native sources
-  from `<folder>/linux-x64/`, `linux-arm64/`, `macos/`, `windows-x64/` and `android/<abi>/`, as CI lays them out.
+  from `<folder>/linux-x64/`, `linux-arm64/`, `linux-arm32/`, `linux-x86/`, `macos/`, `windows-x64/`,
+  `windows-x86/`, `windows-arm64/` and `android/<abi>/`, as CI lays them out.
 - The C++ runtime is linked statically everywhere but macOS: the library needs only the C and math libraries.
+- Windows x64 and x86 are built with the GNU compilers of the MSYS2 environments MINGW64 and MINGW32 (deprecated by
+  MSYS2, kept on purpose) and link to `msvcrt.dll`, present on every Windows. MSYS2 has no CMake for MINGW32: the
+  x86 build uses the CMake of the Windows runner. No `msvcrt.dll` toolchain exists for
+  Windows arm64: it is built with MSYS2 CLANGARM64 (LLVM) and links to the Universal C Runtime (UCRT) of Windows 10
+  and later. The 32-bit DLL exports the JNI functions without their `@` suffix of `__stdcall` (`--kill-at`), as the
+  JVM looks them up.
 
 The test music (`src/test/resources/com/b3dgs/adlmidi`) is written by `tools/make-test-music.py`: one tune of this
 project in every format, and a WOPL bank of its own instruments. No third-party music file is part of the
@@ -148,8 +171,20 @@ SonarCloud project must not use "Automatic Analysis", which does not read C and 
 
 ## Release
 
-CI builds every platform on each push and pull request. A push to `main` publishes a snapshot, a tag `vX.Y.Z`
-publishes that release, both to Maven Central and signed. The secrets, shared by the b3dgs organization, are
+CI ([`.github/workflows/build.yml`](.github/workflows/build.yml)) builds and tests every platform on each push and
+pull request:
+
+| Job | Natives folders | Built | Tested |
+|---|---|---|---|
+| `linux` | `linux-x64`, `linux-x86`, `linux-arm64` | in manylinux_2_28 containers (glibc 2.28), on x64 and arm64 runners | C test |
+| `linux` | `linux-arm32` | in the manylinux_2_31_armv7l container (glibc 2.31), on x64 under QEMU | C test |
+| `macos` | `macos` | universal x64 and arm64, macOS 11 or later | C test |
+| `windows` | `windows-x64`, `windows-x86`, `windows-arm64` | MSYS2 MINGW64 and MINGW32 on `windows-latest`, CLANGARM64 on `windows-11-arm` | C test, and the Java tests on a JDK 21 of the same architecture (Liberica for x86, Temurin for the others) |
+| `android` | `android/<abi>` | NDK, API 26 | not run |
+| `package` | all | lays out the artifacts `natives-<folder>` as `natives/<folder>/` | Java tests on `linux-x64`, then packaging |
+
+A push to `main` publishes a snapshot, a tag `vX.Y.Z` publishes that release, both to Maven Central and signed, with
+the natives JAR of every platform. The secrets, shared by the b3dgs organization, are
 `MAVEN_USERNAME` and `MAVEN_PASSWORD` (a Central Portal token), `GPG_B64` (the signing key) and `GPG_PASSPHRASE`.
 Without them CI only builds.
 

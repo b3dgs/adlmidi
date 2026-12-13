@@ -26,6 +26,7 @@ import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Locale;
 import java.util.Properties;
 import java.util.logging.Level;
@@ -46,6 +47,13 @@ final class NativeLibrary
     private static final Logger LOGGER = Logger.getLogger(NativeLibrary.class.getName());
     private static final String LINUX = "linux";
     private static final String WINDOWS = "windows";
+    private static final String X64 = "x64";
+    private static final String ARM64 = "arm64";
+    private static final String ARM32_FOLDER = "arm32";
+    /** The {@code os.arch} values of 32-bit x86. */
+    private static final List<String> X86 = Arrays.asList("x86", "i386", "i486", "i586", "i686");
+    /** The {@code os.arch} values of 32-bit ARM (hard-float on Linux). */
+    private static final List<String> ARM32 = Arrays.asList("arm", "arm32", "armv7l", "armhf");
     private static final int BUFFER_SIZE = 65536;
     private static final Object LOCK = new Object();
     private static boolean loaded;
@@ -85,8 +93,9 @@ final class NativeLibrary
      *
      * @param os The value of {@code os.name}.
      * @param arch The value of {@code os.arch}.
-     * @return The folder name ({@code linux-x64}, {@code linux-arm64}, {@code macos}, {@code windows-x64},
-     *         {@code windows-arm64}), or <code>null</code> for a system without natives.
+     * @return The folder name ({@code linux-x64}, {@code linux-arm64}, {@code linux-arm32}, {@code linux-x86},
+     *         {@code macos}, {@code windows-x64}, {@code windows-x86}, {@code windows-arm64}), or <code>null</code>
+     *         for a system without natives.
      */
     static String platform(String os, String arch)
     {
@@ -99,7 +108,8 @@ final class NativeLibrary
         }
         else if (system.startsWith("mac") || system.startsWith("darwin"))
         {
-            folder = "macos";
+            // One universal library, for x64 and arm64.
+            folder = X64.equals(cpu) || ARM64.equals(cpu) ? "macos" : null;
         }
         else if (system.startsWith(LINUX))
         {
@@ -107,7 +117,8 @@ final class NativeLibrary
         }
         else if (system.startsWith(WINDOWS))
         {
-            folder = WINDOWS + "-" + cpu;
+            // No library for Windows on 32-bit ARM.
+            folder = ARM32_FOLDER.equals(cpu) ? null : WINDOWS + "-" + cpu;
         }
         else
         {
@@ -116,16 +127,31 @@ final class NativeLibrary
         return folder;
     }
 
+    /**
+     * Gives the architecture part of a platform folder.
+     *
+     * @param cpu The value of {@code os.arch}, in lower case.
+     * @return The architecture ({@code x64}, {@code arm64}, {@code x86}, {@code arm32}), or <code>null</code> for an
+     *         architecture without natives.
+     */
     private static String architecture(String cpu)
     {
         final String architecture;
         if ("amd64".equals(cpu) || "x86_64".equals(cpu))
         {
-            architecture = "x64";
+            architecture = X64;
         }
-        else if ("aarch64".equals(cpu) || "arm64".equals(cpu))
+        else if ("aarch64".equals(cpu) || ARM64.equals(cpu))
         {
-            architecture = "arm64";
+            architecture = ARM64;
+        }
+        else if (X86.contains(cpu))
+        {
+            architecture = "x86";
+        }
+        else if (ARM32.contains(cpu))
+        {
+            architecture = ARM32_FOLDER;
         }
         else
         {
