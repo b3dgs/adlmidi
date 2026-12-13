@@ -116,6 +116,11 @@ if(WIN32)
   # adlmidi.dll, without the lib prefix of MinGW, and without a dependency on the MinGW runtime DLLs.
   set_target_properties(adlmidi PROPERTIES PREFIX "")
   target_link_options(adlmidi PRIVATE -static-libgcc -static-libstdc++ -static)
+  if(CMAKE_SIZEOF_VOID_P EQUAL 4)
+    # 32-bit: the JNI functions are __stdcall, which MinGW exports as Java_..._nativeOpen@24, a name the JVM does
+    # not look for (it tries Java_..._nativeOpen and _Java_..._nativeOpen@24). Exported without the @ suffix.
+    target_link_options(adlmidi PRIVATE "-Wl,--kill-at")
+  endif()
 elseif(ANDROID)
   # The C++ runtime is linked statically by ANDROID_STL=c++_static (the default of the NDK toolchain).
   # 16 KB pages, required by Android 15 and later on 64-bit devices.
@@ -148,7 +153,8 @@ endif()
 # Tests
 # ---------------------------------------------------------------------------------------------------------------------
 
-if(ADLMIDI_TESTS AND NOT CMAKE_CROSSCOMPILING)
+# A cross build runs the test through the emulator of its toolchain file (CMAKE_CROSSCOMPILING_EMULATOR), if any.
+if(ADLMIDI_TESTS AND (NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR))
   enable_testing()
   add_executable(adlmidi_decoder_test native/test/adlmidi_decoder_test.c)
   target_link_libraries(adlmidi_decoder_test PRIVATE adlmidi_decoder_static)

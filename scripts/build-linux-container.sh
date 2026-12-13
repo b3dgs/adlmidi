@@ -1,15 +1,27 @@
 #!/bin/bash
 #
-# Runs inside a manylinux_2_28 container (AlmaLinux 8, glibc 2.28): installs a JDK for jni.h, then
-# builds with build-native.sh.
+# Runs inside a manylinux container: manylinux_2_28 (AlmaLinux 8, glibc 2.28: x86_64, i686, aarch64, dnf) or
+# manylinux_2_31 (Ubuntu 20.04, glibc 2.31: armv7l, apt). Installs a JDK for jni.h unless JAVA_HOME names one, then
+# builds with build-native.sh and prints the newest glibc symbol version the library needs.
 #
-# Usage (from the repository root, CI): docker run --rm -v "$PWD:/w" -w /w <manylinux image>
-#                                        scripts/build-linux-container.sh <output folder>
+# jni.h and jni_md.h are the same for every Linux architecture: CI mounts the JDK of the runner and gives its path in
+# JAVA_HOME, so that no JDK runs or gets installed in an emulated container.
+#
+# Usage (from the repository root, CI): docker run --rm -v "$PWD:/w" -w /w [-v <JDK>:/jdk:ro -e JAVA_HOME=/jdk]
+#                                        <manylinux image> scripts/build-linux-container.sh <output folder>
 
 set -euo pipefail
 
-dnf install -y -q java-17-openjdk-devel > /dev/null
-JAVA_HOME="$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")"
+if [ -z "${JAVA_HOME:-}" ]; then
+  if command -v dnf > /dev/null; then
+    dnf install -y -q java-21-openjdk-devel > /dev/null
+  else
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update -qq > /dev/null
+    apt-get install -y -qq --no-install-recommends openjdk-21-jdk-headless > /dev/null
+  fi
+  JAVA_HOME="$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")"
+fi
 export JAVA_HOME
 
 "$(dirname "$0")/build-native.sh" "$1"

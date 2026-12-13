@@ -4,8 +4,11 @@
 #
 # Usage: scripts/build-native.sh <output folder> [extra CMake arguments...]
 #
-# Used by CI on every desktop system (inside a manylinux_2_28 container on Linux, so that the library
-# needs glibc 2.28 or later only), and usable as is on a developer machine.
+# The build folder is build/ of the repository, or the folder given by the environment variable BUILD_DIR.
+# A cross build runs the C test when its toolchain file sets CMAKE_CROSSCOMPILING_EMULATOR (QEMU on Linux).
+#
+# Used by CI on every desktop system (on Linux inside a manylinux container, for an old glibc:
+# build-linux-container.sh), and usable as is on a developer machine.
 
 set -euo pipefail
 
@@ -17,11 +20,12 @@ fi
 OUT="$1"
 shift
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-BUILD="${ROOT}/build"
+BUILD="${BUILD_DIR:-${ROOT}/build}"
 
 cmake -S "${ROOT}" -B "${BUILD}" -DCMAKE_BUILD_TYPE=Release "$@"
 cmake --build "${BUILD}" --parallel
-ctest --test-dir "${BUILD}" --output-on-failure
+# ctest --test-dir needs CMake 3.20: the test runs from the build folder, for CMake 3.16.
+(cd "${BUILD}" && ctest --output-on-failure)
 
 mkdir -p "${OUT}"
 for f in libadlmidi.so libadlmidi.dylib adlmidi.dll; do
