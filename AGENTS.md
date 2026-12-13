@@ -86,7 +86,7 @@ Run, and report each command with its result:
 | Exported symbols | `nm -D --defined-only build/libadlmidi.so` |
 
 Platforms you cannot build locally (macOS, Windows, Linux arm64) are built by CI on the pull request: check its
-result before merging. A MinGW cross build (`-DADLMIDI_JNI=OFF -DCMAKE_SYSTEM_NAME=Windows` with the
+result before merging (section 6 says when a macOS job that could not run may be left out). A MinGW cross build (`-DADLMIDI_JNI=OFF -DCMAKE_SYSTEM_NAME=Windows` with the
 `x86_64-w64-mingw32-*-posix` compilers) checks that Windows compiles.
 
 ## 6. Commits and pull requests
@@ -97,6 +97,14 @@ result before merging. A MinGW cross build (`-DADLMIDI_JNI=OFF -DCMAKE_SYSTEM_NA
   `BREAKING CHANGE:` footer.
 - One reviewable change per pull request; a libADLMIDI import is its own pull request, without other changes.
 - Pull requests target `main`. A tag `vX.Y.Z` on `main` publishes a release (README, "Release").
+- Merge: once every check of the pull request is green on its head commit, with no conflict and no review comment
+  left open, squash-merge it without asking (owner decision of 2026-12-13), then check the `Build` run of `main` for
+  the merge commit. Never merge with a red check, and never a pull request you did not open unless asked.
+- macOS: GitHub often has no macOS runner. When the `macos` job has not started 30 minutes after the other jobs
+  ended, or ended without running a build step (runner lost, job cancelled by GitHub), and every other job is green,
+  merge without it and say so in a comment on the pull request; `package`, which needs `macos`, is then missing too.
+  A `macos` job that ran and failed (compilation, test) is a failure to fix. The `Build` run of `main` builds macOS
+  again and publishes the snapshot: re-run its `macos` job when it could not run either.
 
 ## 7. End of task
 
