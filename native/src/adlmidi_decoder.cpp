@@ -93,12 +93,22 @@ std::string extensionOf(const std::string & path)
     return dot == std::string::npos ? std::string() : lower(name.substr(dot + 1));
 }
 
-void copyError(const std::string & message, char * error, int error_size)
+/**
+ * Writes a message, followed by its detail, to the error buffer of the caller, cut to the size of the buffer.
+ * It allocates nothing: it is safe where an exception is being handled.
+ */
+void copyError(char * error, int error_size, const char * message, const char * detail = "") noexcept
 {
     if (error != nullptr && error_size > 0)
     {
-        std::snprintf(error, static_cast<size_t>(error_size), "%s", message.c_str());
+        std::snprintf(error, static_cast<size_t>(error_size), "%s%s", message, detail);
     }
+}
+
+/** Writes a message built by the caller to its error buffer. */
+void copyError(char * error, int error_size, const std::string & message) noexcept
+{
+    copyError(error, error_size, message.c_str());
 }
 
 /** Closes a player of libADLMIDI. */
@@ -148,6 +158,23 @@ struct adlmidi_decoder
     Timeline timeline;
     std::vector<short> render;
     std::string error;
+
+    /**
+     * Records the reason of a failed call: a message followed by its detail. It never throws: without memory
+     * for the text, the reason is left empty.
+     */
+    void fail(const char * message, const char * detail = "") noexcept
+    {
+        try
+        {
+            error = message;
+            error += detail;
+        }
+        catch (...)
+        {
+            error.clear();
+        }
+    }
 };
 
 namespace
@@ -244,40 +271,39 @@ ADLMIDI_DECODER_API adlmidi_decoder_t * adlmidi_decoder_open(const char * name, 
                                                             int rate, int emulator, char * error,
                                                             int error_size)
 {
-    copyError("", error, error_size);
+    copyError(error, error_size, "");
     if (name == nullptr || name[0] == '\0' || std::memchr(name, '\0', ADLMIDI_DECODER_MAX_NAME + 1) == nullptr)
     {
-        copyError("invalid file name", error, error_size);
+        copyError(error, error_size, "invalid file name");
         return nullptr;
     }
     if (data == nullptr || size < 1)
     {
-        copyError("empty music", error, error_size);
+        copyError(error, error_size, "empty music");
         return nullptr;
     }
-    if (bank_data == nullptr ? bank_size != 0 || bank < 0 || bank >= adl_getBanksCount()
-                             : bank_size < 1 || bank != ADLMIDI_DECODER_BANK_FILE)
-    {
-        copyError("invalid bank: " + std::to_string(bank), error, error_size);
-        return nullptr;
-    }
-    if (rate < ADLMIDI_DECODER_RATE_MIN || rate > ADLMIDI_DECODER_RATE_MAX)
-    {
-        copyError("rate out of range: " + std::to_string(rate), error, error_size);
-        return nullptr;
-    }
-    if (emulator < ADLMIDI_DECODER_EMULATOR_NUKED || emulator > ADLMIDI_DECODER_EMULATOR_OPAL)
-    {
-        copyError("invalid emulator: " + std::to_string(emulator), error, error_size);
-        return nullptr;
-    }
-    std::unique_ptr<adlmidi_decoder> decoder;
     try
     {
+        if (bank_data == nullptr ? bank_size != 0 || bank < 0 || bank >= adl_getBanksCount()
+                                 : bank_size < 1 || bank != ADLMIDI_DECODER_BANK_FILE)
+        {
+            copyError(error, error_size, "invalid bank: " + std::to_string(bank));
+            return nullptr;
+        }
+        if (rate < ADLMIDI_DECODER_RATE_MIN || rate > ADLMIDI_DECODER_RATE_MAX)
+        {
+            copyError(error, error_size, "rate out of range: " + std::to_string(rate));
+            return nullptr;
+        }
+        if (emulator < ADLMIDI_DECODER_EMULATOR_NUKED || emulator > ADLMIDI_DECODER_EMULATOR_OPAL)
+        {
+            copyError(error, error_size, "invalid emulator: " + std::to_string(emulator));
+            return nullptr;
+        }
         const std::string extension = extensionOf(name);
         if (!adlmidi_formats::known(extension))
         {
-            copyError(std::string("not an extension of a music format: ") + name, error, error_size);
+            copyError(error, error_size, "not an extension of a music format: ", name);
             return nullptr;
         }
         const auto * bytes = static_cast<const unsigned char *>(data);
@@ -285,23 +311,23 @@ ADLMIDI_DECODER_API adlmidi_decoder_t * adlmidi_decoder_open(const char * name, 
         const adlmidi_formats::Format format = adlmidi_formats::detect(bytes, static_cast<size_t>(size), reason);
         if (format == adlmidi_formats::UNKNOWN)
         {
-            copyError(reason + ": " + name, error, error_size);
+            copyError(error, error_size, reason + ": " + name);
             return nullptr;
         }
         if (!adlmidi_formats::allowed(extension, format))
         {
-            copyError(std::string(adlmidi_formats::name(format)) + " music in a file of another extension: " + name,
-                      error,
-                      error_size);
+            copyError(error,
+                      error_size,
+                      std::string(adlmidi_formats::name(format)) + " music in a file of another extension: " + name);
             return nullptr;
         }
         if (!adlmidi_formats::check(format, bytes, static_cast<size_t>(size), reason))
         {
-            copyError(reason + ": " + name, error, error_size);
+            copyError(error, error_size, reason + ": " + name);
             return nullptr;
         }
 
-        decoder.reset(new adlmidi_decoder()); // NOSONAR
+        std::unique_ptr<adlmidi_decoder> decoder(new adlmidi_decoder()); // NOSONAR
         decoder->music.assign(bytes, bytes + size);
         if (bank_data != nullptr)
         {
@@ -319,7 +345,7 @@ ADLMIDI_DECODER_API adlmidi_decoder_t * adlmidi_decoder_open(const char * name, 
         ADL_MIDIPlayer * player = createPlayer(*decoder, 1, message);
         if (player == nullptr)
         {
-            copyError(message + ": " + name, error, error_size);
+            copyError(error, error_size, message + ": " + name);
             return nullptr;
         }
         decoder->player.reset(player);
@@ -329,11 +355,11 @@ ADLMIDI_DECODER_API adlmidi_decoder_t * adlmidi_decoder_open(const char * name, 
     }
     catch (const std::exception & exception)
     {
-        copyError(std::string("cannot open: ") + exception.what(), error, error_size);
+        copyError(error, error_size, "cannot open: ", exception.what());
     }
     catch (...)
     {
-        copyError("cannot open", error, error_size);
+        copyError(error, error_size, "cannot open");
     }
     return nullptr;
 }
@@ -386,11 +412,11 @@ ADLMIDI_DECODER_API int adlmidi_decoder_play(adlmidi_decoder_t * decoder, int so
     }
     catch (const std::exception & exception)
     {
-        decoder->error = std::string("cannot play: ") + exception.what();
+        decoder->fail("cannot play: ", exception.what());
     }
     catch (...)
     {
-        decoder->error = "cannot play";
+        decoder->fail("cannot play");
     }
     return -1;
 }
@@ -403,12 +429,12 @@ ADLMIDI_DECODER_API int adlmidi_decoder_read(adlmidi_decoder_t * decoder, int16_
     }
     if (out == nullptr || frames < 0)
     {
-        decoder->error = "invalid output buffer";
+        decoder->fail("invalid output buffer");
         return -1;
     }
     if (!decoder->player)
     {
-        decoder->error = "no song to read";
+        decoder->fail("no song to read");
         return -1;
     }
     try
@@ -457,11 +483,11 @@ ADLMIDI_DECODER_API int adlmidi_decoder_read(adlmidi_decoder_t * decoder, int16_
     }
     catch (const std::exception & exception)
     {
-        decoder->error = std::string("cannot read: ") + exception.what();
+        decoder->fail("cannot read: ", exception.what());
     }
     catch (...)
     {
-        decoder->error = "cannot read";
+        decoder->fail("cannot read");
     }
     return -1;
 }
@@ -494,11 +520,11 @@ ADLMIDI_DECODER_API int64_t adlmidi_decoder_frames(adlmidi_decoder_t * decoder, 
     }
     catch (const std::exception & exception)
     {
-        decoder->error = std::string("cannot measure: ") + exception.what();
+        decoder->fail("cannot measure: ", exception.what());
     }
     catch (...)
     {
-        decoder->error = "cannot measure";
+        decoder->fail("cannot measure");
     }
     return -1;
 }
