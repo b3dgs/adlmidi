@@ -147,7 +147,7 @@ struct adlmidi_decoder
 {
     std::vector<unsigned char> music;
     std::vector<unsigned char> bankData;
-    adlmidi_formats::Format format = adlmidi_formats::UNKNOWN;
+    adlmidi_formats::Format format = adlmidi_formats::Format::UNKNOWN;
     int bank = 0;
     int rate = 0;
     int emulator = 0;
@@ -309,7 +309,7 @@ ADLMIDI_DECODER_API adlmidi_decoder_t * adlmidi_decoder_open(const char * name, 
         const auto * bytes = static_cast<const unsigned char *>(data);
         std::string reason;
         const adlmidi_formats::Format format = adlmidi_formats::detect(bytes, static_cast<size_t>(size), reason);
-        if (format == adlmidi_formats::UNKNOWN)
+        if (format == adlmidi_formats::Format::UNKNOWN)
         {
             copyError(error, error_size, reason + ": " + name);
             return nullptr;
@@ -386,7 +386,7 @@ ADLMIDI_DECODER_API int adlmidi_decoder_bank(const adlmidi_decoder_t * decoder)
 
 ADLMIDI_DECODER_API const char * adlmidi_decoder_format(const adlmidi_decoder_t * decoder)
 {
-    return adlmidi_formats::name(decoder == nullptr ? adlmidi_formats::UNKNOWN : decoder->format);
+    return adlmidi_formats::name(decoder == nullptr ? adlmidi_formats::Format::UNKNOWN : decoder->format);
 }
 
 ADLMIDI_DECODER_API int adlmidi_decoder_play(adlmidi_decoder_t * decoder, int song)
