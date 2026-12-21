@@ -40,20 +40,20 @@ struct Extension
 
 const std::array<Extension, 14> EXTENSIONS =
 {{
-    {"cmf", CMF, CMF},
-    {"gmf", GMF, GMF},
-    {"hmi", HMI, HMP},
-    {"hmp", HMP, HMI},
-    {"imf", IMF, IMF},
-    {"kar", SMF, RMI},
-    {"klm", KLM, KLM},
-    {"mid", SMF, RMI},
-    {"midi", SMF, RMI},
-    {"mus", DMX_MUS, RSXX},
-    {"rmi", RMI, SMF},
-    {"smf", SMF, RMI},
-    {"wlf", IMF, IMF},
-    {"xmi", XMI, XMI}
+    {"cmf", Format::CMF, Format::CMF},
+    {"gmf", Format::GMF, Format::GMF},
+    {"hmi", Format::HMI, Format::HMP},
+    {"hmp", Format::HMP, Format::HMI},
+    {"imf", Format::IMF, Format::IMF},
+    {"kar", Format::SMF, Format::RMI},
+    {"klm", Format::KLM, Format::KLM},
+    {"mid", Format::SMF, Format::RMI},
+    {"midi", Format::SMF, Format::RMI},
+    {"mus", Format::DMX_MUS, Format::RSXX},
+    {"rmi", Format::RMI, Format::SMF},
+    {"smf", Format::SMF, Format::RMI},
+    {"wlf", Format::IMF, Format::IMF},
+    {"xmi", Format::XMI, Format::XMI}
 }};
 
 const char ALL_EXTENSIONS[] = "cmf gmf hmi hmp imf kar klm mid midi mus rmi smf wlf xmi";
@@ -174,11 +174,98 @@ public:
         return true;
     }
 
+    /** Skips a MIDI variable length quantity: a delay or a duration. */
+    bool skipVarlen()
+    {
+        uint64_t value;
+        return varlen(value);
+    }
+
+    /** Skips a length and that many bytes: the body of a system exclusive or meta event. */
+    bool skipSized()
+    {
+        uint64_t length;
+        return varlen(length) && skip(length);
+    }
+
 private:
     const uint8_t * data_;
     size_t position_;
     size_t end_;
 };
+
+/** What reading one event of a track gives. */
+enum class Event
+{
+    /** An event of the track, which goes on. */
+    NEXT,
+    /** The event that ends the track. */
+    END,
+    /** The data ends before the event does, or libADLMIDI does not read such an event. */
+    INVALID
+};
+
+/** Gives the result of an event that does not end its track, from whether it was read. */
+Event nextIf(bool read)
+{
+    return read ? Event::NEXT : Event::INVALID;
+}
+
+/**
+ * Gives the status of a channel or system event from its first byte. With running status, a data byte stands
+ * in place of the status: the event has the last status, and the byte goes back to the reader.
+ */
+uint8_t eventStatus(Reader & reader, uint8_t first, unsigned & running)
+{
+    uint8_t status = first;
+    if (first < 0x80)
+    {
+        status = static_cast<uint8_t>(running | 0x80);
+        reader.back();
+    }
+    running = status;
+    return status;
+}
+
+/** Data bytes after the status of a channel or system event. */
+unsigned eventSize(uint8_t status)
+{
+    return status >= 0xF0 ? SYSTEM_SIZES[status & 0x0F] : EVENT_SIZES[status >> 4];
+}
+
+/** Reads one event of a track of Standard MIDI events, after its delay. */
+Event smfEvent(Reader & reader, unsigned & running, bool rsxx)
+{
+    uint8_t first;
+    if (!reader.byte(first))
+    {
+        return Event::INVALID;
+    }
+    if (first == 0xF0 || first == 0xF7)
+    {
+        return nextIf(reader.skipSized());
+    }
+    if (first == 0xFF)
+    {
+        uint8_t type;
+        if (!reader.byte(type) || !reader.skipSized())
+        {
+            return Event::INVALID;
+        }
+        return type == 0x2F ? Event::END : Event::NEXT;
+    }
+    const uint8_t status = eventStatus(reader, first, running);
+    if (rsxx && status == 0xFC)
+    {
+        uint8_t mark;
+        if (!reader.byte(mark))
+        {
+            return Event::INVALID;
+        }
+        return mark == 0x80 ? Event::NEXT : Event::END;
+    }
+    return nextIf(reader.skip(eventSize(status)));
+}
 
 /**
  * Tells if a track of Standard MIDI events reaches its End of Track event (FF 2F and its length) in
@@ -189,68 +276,92 @@ private:
 bool smfTrackEnds(const uint8_t * data, size_t begin, size_t end, bool rsxx)
 {
     Reader reader(data, begin, end);
-    uint64_t value;
-    if (!rsxx && !reader.varlen(value))
+    if (!rsxx && !reader.skipVarlen())
     {
         return false;
     }
-    unsigned status = 0;
+    unsigned running = 0;
     for (;;)
     {
-        uint8_t b;
-        if (!reader.byte(b))
+        const Event event = smfEvent(reader, running, rsxx);
+        if (event != Event::NEXT)
         {
-            return false;
+            return event == Event::END;
         }
-        if (b == 0xF0 || b == 0xF7)
-        {
-            if (!reader.varlen(value) || !reader.skip(value))
-            {
-                return false;
-            }
-        }
-        else if (b == 0xFF)
-        {
-            uint8_t type;
-            if (!reader.byte(type) || !reader.varlen(value) || !reader.skip(value))
-            {
-                return false;
-            }
-            if (type == 0x2F)
-            {
-                return true;
-            }
-        }
-        else
-        {
-            if (b < 0x80)
-            {
-                b = static_cast<uint8_t>(status | 0x80);
-                reader.back();
-            }
-            status = b;
-            if (rsxx && b == 0xFC)
-            {
-                uint8_t mark;
-                if (!reader.byte(mark))
-                {
-                    return false;
-                }
-                if (mark != 0x80)
-                {
-                    return true;
-                }
-            }
-            else if (!reader.skip(b >= 0xF0 ? SYSTEM_SIZES[b & 0x0F] : EVENT_SIZES[b >> 4]))
-            {
-                return false;
-            }
-        }
-        if (!reader.varlen(value))
+        if (!reader.skipVarlen())
         {
             return false;
         }
     }
+}
+
+/** Skips an HMI event (FE) after its status: a type, then data whose size depends on the type. */
+bool skipHmiEvent(Reader & reader)
+{
+    uint8_t type;
+    if (!reader.byte(type))
+    {
+        return false;
+    }
+    switch (type)
+    {
+    case 0x10: // branch location: 2 bytes, a length, its bytes and 4 more
+    {
+        uint8_t length;
+        return reader.skip(2) && reader.byte(length) && reader.skip(length + 4U);
+    }
+    case 0x11: // jump to a track branch, loop ends: 6 bytes
+    case 0x13:
+    case 0x15:
+        return reader.skip(6);
+    case 0x12: // loop starts, jump to a global branch: 2 bytes
+    case 0x14:
+    case 0x16:
+        return reader.skip(2);
+    default:
+        return false;
+    }
+}
+
+/** Tells if a status is one libADLMIDI refuses in an HMI track. */
+bool hmiRefuses(uint8_t status)
+{
+    return status == 0xF1 || status == 0xF4 || status == 0xF5 || status == 0xF6 || (status >= 0xF8 && status <= 0xFD);
+}
+
+/** Reads one event of an HMI track, after its delay. */
+Event hmiEvent(Reader & reader, unsigned & running)
+{
+    uint8_t first;
+    if (!reader.byte(first))
+    {
+        return Event::INVALID;
+    }
+    if (first == 0xF0 || first == 0xF7)
+    {
+        return nextIf(reader.skipSized());
+    }
+    if (first == 0xFF)
+    {
+        // End of Track has no length here.
+        uint8_t type;
+        if (!reader.byte(type))
+        {
+            return Event::INVALID;
+        }
+        return type == 0x2F ? Event::END : nextIf(reader.skipSized());
+    }
+    if (first == 0xFE)
+    {
+        return nextIf(skipHmiEvent(reader));
+    }
+    if (hmiRefuses(first))
+    {
+        return Event::INVALID;
+    }
+    const uint8_t status = eventStatus(reader, first, running);
+    // A note on is followed by its duration.
+    return nextIf(reader.skip(eventSize(status)) && ((status >> 4) != 0x9 || reader.skipVarlen()));
 }
 
 /**
@@ -261,103 +372,52 @@ bool smfTrackEnds(const uint8_t * data, size_t begin, size_t end, bool rsxx)
 bool hmiTrackEnds(const uint8_t * data, size_t begin, size_t end)
 {
     Reader reader(data, begin, end);
-    uint64_t value;
-    if (!reader.varlen(value))
+    if (!reader.skipVarlen())
     {
         return false;
     }
-    unsigned status = 0;
+    unsigned running = 0;
     for (;;)
     {
-        uint8_t b;
-        if (!reader.byte(b))
+        const Event event = hmiEvent(reader, running);
+        if (event != Event::NEXT)
+        {
+            return event == Event::END;
+        }
+        if (!reader.skipVarlen())
         {
             return false;
         }
-        if (b == 0xF0 || b == 0xF7)
-        {
-            if (!reader.varlen(value) || !reader.skip(value))
-            {
-                return false;
-            }
-        }
-        else if (b == 0xFF)
+    }
+}
+
+/** Reads one event of an XMIDI song, after its status. */
+Event xmiEvent(Reader & reader, uint8_t status)
+{
+    uint64_t value;
+    switch (status >> 4)
+    {
+    case 0x9: // note on: two data bytes, then its duration
+        return nextIf(reader.skip(2) && reader.varlen4(value));
+    case 0xC:
+    case 0xD:
+        return nextIf(reader.skip(1));
+    case 0xF:
+        if (status == 0xFF)
         {
             uint8_t type;
             if (!reader.byte(type))
             {
-                return false;
+                return Event::INVALID;
             }
             if (type == 0x2F)
             {
-                return true;
-            }
-            if (!reader.varlen(value) || !reader.skip(value))
-            {
-                return false;
+                return Event::END;
             }
         }
-        else if (b == 0xFE)
-        {
-            uint8_t type;
-            uint8_t extra;
-            if (!reader.byte(type))
-            {
-                return false;
-            }
-            switch (type)
-            {
-            case 0x10: // branch location: 2 bytes, a length, its bytes and 4 more
-                if (!reader.skip(2) || !reader.byte(extra) || !reader.skip(extra + 4U))
-                {
-                    return false;
-                }
-                break;
-            case 0x11: // jump to a track branch, loop ends: 6 bytes
-            case 0x13:
-            case 0x15:
-                if (!reader.skip(6))
-                {
-                    return false;
-                }
-                break;
-            case 0x12: // loop starts, jump to a global branch: 2 bytes
-            case 0x14:
-            case 0x16:
-                if (!reader.skip(2))
-                {
-                    return false;
-                }
-                break;
-            default:
-                return false;
-            }
-        }
-        else if (b == 0xF1 || b == 0xF4 || b == 0xF5 || b == 0xF6 || (b >= 0xF8 && b <= 0xFD))
-        {
-            return false;
-        }
-        else
-        {
-            if (b < 0x80)
-            {
-                b = static_cast<uint8_t>(status | 0x80);
-                reader.back();
-            }
-            status = b;
-            if (!reader.skip(b >= 0xF0 ? SYSTEM_SIZES[b & 0x0F] : EVENT_SIZES[b >> 4]))
-            {
-                return false;
-            }
-            if ((b >> 4) == 0x9 && !reader.varlen(value))
-            {
-                return false;
-            }
-        }
-        if (!reader.varlen(value))
-        {
-            return false;
-        }
+        return nextIf(reader.varlen4(value) && reader.skip(value));
+    default:
+        return nextIf(reader.skip(2));
     }
 }
 
@@ -371,56 +431,60 @@ bool xmiEventsEnd(const uint8_t * data, size_t begin, size_t end)
     Reader reader(data, begin, end);
     for (;;)
     {
-        uint8_t b;
+        // The bytes of a delay, up to the status of the event.
+        uint8_t status;
         do
         {
-            if (!reader.byte(b))
+            if (!reader.byte(status))
             {
                 return false;
             }
         }
-        while (b < 0x80);
-        uint64_t value;
-        switch (b >> 4)
+        while (status < 0x80);
+        const Event event = xmiEvent(reader, status);
+        if (event != Event::NEXT)
         {
-        case 0x9:
-            if (!reader.skip(2) || !reader.varlen4(value))
-            {
-                return false;
-            }
-            break;
-        case 0xC:
-        case 0xD:
-            if (!reader.skip(1))
-            {
-                return false;
-            }
-            break;
-        case 0xF:
-            if (b == 0xFF)
-            {
-                uint8_t type;
-                if (!reader.byte(type))
-                {
-                    return false;
-                }
-                if (type == 0x2F)
-                {
-                    return true;
-                }
-            }
-            if (!reader.varlen4(value) || !reader.skip(value))
-            {
-                return false;
-            }
-            break;
-        default:
-            if (!reader.skip(2))
-            {
-                return false;
-            }
-            break;
+            return event == Event::END;
         }
+    }
+}
+
+/** Reads one command of a KLM song. */
+Event klmCommand(Reader & reader, size_t instruments)
+{
+    uint8_t command;
+    if (!reader.byte(command))
+    {
+        return Event::INVALID;
+    }
+    const unsigned channel = command & 0x0F;
+    if ((command & 0xF0) != 0xF0 && channel >= 11)
+    {
+        return Event::INVALID;
+    }
+    switch (command & 0xF0)
+    {
+    case 0x00: // note off
+    case 0x40: // note on without frequency
+        return Event::NEXT;
+    case 0x10: // note on, with its frequency on the melodic channels and the bass drum
+        return nextIf(channel > 6 || reader.skip(2));
+    case 0x20: // volume
+        return nextIf(reader.skip(1));
+    case 0x30: // instrument
+    {
+        uint8_t instrument;
+        return nextIf(reader.byte(instrument) && instrument < instruments);
+    }
+    case 0xF0:
+        if (command == 0xFF)
+        {
+            return Event::END;
+        }
+        // The two commands with data: FD has one byte, FE has two.
+        return nextIf((command == 0xFD && reader.skip(1)) || (command == 0xFE && reader.skip(2)));
+    default:
+        return Event::INVALID;
     }
 }
 
@@ -430,56 +494,10 @@ bool klmCommandsEnd(const uint8_t * data, size_t begin, size_t end, size_t instr
     Reader reader(data, begin, end);
     for (;;)
     {
-        uint8_t command;
-        if (!reader.byte(command))
+        const Event event = klmCommand(reader, instruments);
+        if (event != Event::NEXT)
         {
-            return false;
-        }
-        const unsigned channel = command & 0x0F;
-        if ((command & 0xF0) != 0xF0 && channel >= 11)
-        {
-            return false;
-        }
-        uint8_t value;
-        switch (command & 0xF0)
-        {
-        case 0x00: // note off
-        case 0x40: // note on without frequency
-            break;
-        case 0x10: // note on, with its frequency on the melodic channels and the bass drum
-            if (channel <= 6 && !reader.skip(2))
-            {
-                return false;
-            }
-            break;
-        case 0x20: // volume
-            if (!reader.skip(1))
-            {
-                return false;
-            }
-            break;
-        case 0x30: // instrument
-            if (!reader.byte(value) || value >= instruments)
-            {
-                return false;
-            }
-            break;
-        case 0xF0:
-            if (command == 0xFF)
-            {
-                return true;
-            }
-            if (command == 0xFD || command == 0xFE)
-            {
-                if (!reader.skip(command == 0xFD ? 1 : 2))
-                {
-                    return false;
-                }
-                break;
-            }
-            return false;
-        default:
-            return false;
+            return event == Event::END;
         }
     }
 }
@@ -535,6 +553,68 @@ bool checkRsxx(const uint8_t * data, size_t size, std::string & error)
     return true;
 }
 
+/** Gives the number of songs the INFO chunk of an XMIDI directory tells, 0 without such a chunk. */
+unsigned xmiSongs(const uint8_t * data, uint64_t directoryEnd)
+{
+    uint64_t position = 12;
+    while (position + 8 <= directoryEnd)
+    {
+        const uint32_t length = be32(data + position + 4);
+        if (std::memcmp(data + position, "INFO", 4) == 0)
+        {
+            return length >= 2 && position + 10 <= directoryEnd ? le16(data + position + 8) : 0;
+        }
+        position += 8 + padded(length);
+    }
+    return 0;
+}
+
+/** A chunk among the songs of an XMIDI file. */
+struct XmiChunk
+{
+    /** The four characters of its type. */
+    const uint8_t * id;
+    /** The position of its body. */
+    uint64_t body;
+    /** The length of its body, in the file. */
+    uint32_t length;
+};
+
+/**
+ * Reads the chunk at a position among the songs of an XMIDI file. A FORM is entered: the chunk is then the
+ * first one it holds.
+ *
+ * @return false if the chunk is truncated (the reason in error).
+ */
+bool xmiChunk(const uint8_t * data, size_t size, uint64_t position, XmiChunk & chunk, std::string & error)
+{
+    if (position + 8 > size)
+    {
+        error = "XMIDI chunk truncated";
+        return false;
+    }
+    chunk.id = data + position;
+    chunk.length = be32(data + position + 4);
+    chunk.body = position + 8;
+    if (std::memcmp(chunk.id, "FORM", 4) == 0)
+    {
+        if (chunk.body + chunk.length > size || chunk.body + 12 > size)
+        {
+            error = "XMIDI song truncated";
+            return false;
+        }
+        chunk.id = data + chunk.body + 4;
+        chunk.length = be32(data + chunk.body + 8);
+        chunk.body += 12;
+    }
+    if (chunk.body + chunk.length > size)
+    {
+        error = "XMIDI chunk truncated";
+        return false;
+    }
+    return true;
+}
+
 bool checkXmi(const uint8_t * data, size_t size, std::string & error)
 {
     const uint64_t directoryLength = be32(data + 4);
@@ -543,28 +623,13 @@ bool checkXmi(const uint8_t * data, size_t size, std::string & error)
         error = "XMIDI directory truncated";
         return false;
     }
-    const uint64_t directoryEnd = 8 + directoryLength;
-    uint64_t position = 12;
-    unsigned songs = 0;
-    while (position + 8 <= directoryEnd)
-    {
-        const uint32_t length = be32(data + position + 4);
-        if (std::memcmp(data + position, "INFO", 4) == 0)
-        {
-            if (length >= 2 && position + 10 <= directoryEnd)
-            {
-                songs = le16(data + position + 8);
-            }
-            break;
-        }
-        position += 8 + padded(length);
-    }
+    const unsigned songs = xmiSongs(data, 8 + directoryLength);
     if (songs == 0)
     {
         error = "XMIDI directory without songs";
         return false;
     }
-    position = 8 + padded(static_cast<uint32_t>(directoryLength));
+    uint64_t position = 8 + padded(static_cast<uint32_t>(directoryLength));
     if (position + 12 > size || std::memcmp(data + position, "CAT ", 4) != 0
         || std::memcmp(data + position + 8, "XMID", 4) != 0)
     {
@@ -580,40 +645,21 @@ bool checkXmi(const uint8_t * data, size_t size, std::string & error)
     unsigned found = 0;
     while (position < size && found != songs)
     {
-        if (position + 8 > size)
+        XmiChunk chunk;
+        if (!xmiChunk(data, size, position, chunk, error))
         {
-            error = "XMIDI chunk truncated";
             return false;
         }
-        const uint8_t * id = data + position;
-        uint32_t length = be32(data + position + 4);
-        position += 8;
-        if (std::memcmp(id, "FORM", 4) == 0)
+        if (std::memcmp(chunk.id, "EVNT", 4) == 0)
         {
-            if (position + length > size || position + 12 > size)
-            {
-                error = "XMIDI song truncated";
-                return false;
-            }
-            id = data + position + 4;
-            length = be32(data + position + 8);
-            position += 12;
-        }
-        if (position + length > size)
-        {
-            error = "XMIDI chunk truncated";
-            return false;
-        }
-        if (std::memcmp(id, "EVNT", 4) == 0)
-        {
-            if (!xmiEventsEnd(data, static_cast<size_t>(position), static_cast<size_t>(position + length)))
+            if (!xmiEventsEnd(data, static_cast<size_t>(chunk.body), static_cast<size_t>(chunk.body + chunk.length)))
             {
                 error = "XMIDI song does not reach its end: truncated or malformed file";
                 return false;
             }
             found++;
         }
-        position += padded(length);
+        position = chunk.body + padded(chunk.length);
     }
     if (found != songs)
     {
@@ -775,84 +821,84 @@ Format detect(const uint8_t * data, size_t size, std::string & error)
     if (size < HEADER_SIZE)
     {
         error = "File too short for a music";
-        return UNKNOWN;
+        return Format::UNKNOWN;
     }
     if (std::memcmp(data, "MThd\0\0\0\6", 8) == 0)
     {
-        return SMF;
+        return Format::SMF;
     }
     if (std::memcmp(data, "RIFF", 4) == 0)
     {
-        return RMI;
+        return Format::RMI;
     }
     if (std::memcmp(data, "GMF\x01", 4) == 0)
     {
-        return GMF;
+        return Format::GMF;
     }
     if (std::memcmp(data, "MUS\x1A", 4) == 0)
     {
-        return DMX_MUS;
+        return Format::DMX_MUS;
     }
     if (std::memcmp(data, "HMI-MIDISONG06", 14) == 0)
     {
-        return HMI;
+        return Format::HMI;
     }
     if (std::memcmp(data, "HMIMIDIP", 8) == 0)
     {
-        return HMP;
+        return Format::HMP;
     }
     if (std::memcmp(data, "FORM", 4) == 0 && std::memcmp(data + 8, "XDIR", 4) == 0)
     {
-        return XMI;
+        return Format::XMI;
     }
     if (std::memcmp(data, "CTMF", 4) == 0)
     {
-        return CMF;
+        return Format::CMF;
     }
     if (isRsxx(data, size))
     {
         if (data[0] >= 0x80)
         {
             error = "EA MUS header with an offset from 0x80, read differently by processors";
-            return UNKNOWN;
+            return Format::UNKNOWN;
         }
-        return RSXX;
+        return Format::RSXX;
     }
     if (isKlm(data, size))
     {
-        return KLM;
+        return Format::KLM;
     }
     if (isImf(data, size))
     {
-        return IMF;
+        return Format::IMF;
     }
     error = "Unknown or unsupported music format";
-    return UNKNOWN;
+    return Format::UNKNOWN;
 }
 
 bool check(Format format, const uint8_t * data, size_t size, std::string & error)
 {
     switch (format)
     {
-    case GMF:
+    case Format::GMF:
         return checkGmf(data, size, error);
-    case CMF:
+    case Format::CMF:
         return checkCmf(data, size, error);
-    case RSXX:
+    case Format::RSXX:
         return checkRsxx(data, size, error);
-    case XMI:
+    case Format::XMI:
         return checkXmi(data, size, error);
-    case HMP:
+    case Format::HMP:
         return checkHmp(data, size, error);
-    case HMI:
+    case Format::HMI:
         return checkHmi(data, size, error);
-    case KLM:
+    case Format::KLM:
         return checkKlm(data, size, error);
-    case IMF:
+    case Format::IMF:
         return checkImf(data, size, error);
-    case SMF:
-    case RMI:
-    case DMX_MUS:
+    case Format::SMF:
+    case Format::RMI:
+    case Format::DMX_MUS:
         // libADLMIDI checks the chunk and song lengths of these formats itself.
         return true;
     default:
@@ -883,27 +929,27 @@ const char * name(Format format)
 {
     switch (format)
     {
-    case SMF:
+    case Format::SMF:
         return "Standard MIDI File";
-    case RMI:
+    case Format::RMI:
         return "RIFF MIDI";
-    case GMF:
+    case Format::GMF:
         return "General MIDI Format (GMF)";
-    case DMX_MUS:
+    case Format::DMX_MUS:
         return "DMX MUS";
-    case HMI:
+    case Format::HMI:
         return "HMI MIDI";
-    case HMP:
+    case Format::HMP:
         return "HMI HMP";
-    case XMI:
+    case Format::XMI:
         return "XMIDI";
-    case CMF:
+    case Format::CMF:
         return "Creative Music File";
-    case RSXX:
+    case Format::RSXX:
         return "EA MUS (RSXX)";
-    case KLM:
+    case Format::KLM:
         return "Wacky Wheels KLM";
-    case IMF:
+    case Format::IMF:
         return "id Software Music File";
     default:
         return "unknown";

@@ -32,7 +32,7 @@ namespace adlmidi_formats
 {
 
 /** A music format of libADLMIDI. */
-enum Format
+enum class Format
 {
     UNKNOWN,
     SMF,
@@ -56,7 +56,7 @@ enum Format
  * @param data the bytes.
  * @param size the number of bytes.
  * @param error the reason when the format is not detected.
- * @return the format, UNKNOWN if none.
+ * @return the format, Format::UNKNOWN if none.
  */
 Format detect(const uint8_t * data, size_t size, std::string & error);
 
