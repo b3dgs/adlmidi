@@ -24,11 +24,15 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Properties;
+import java.util.Set;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -54,6 +58,8 @@ final class NativeLibrary
     private static final List<String> X86 = Arrays.asList("x86", "i386", "i486", "i586", "i686");
     /** The {@code os.arch} values of 32-bit ARM (hard-float on Linux). */
     private static final List<String> ARM32 = Arrays.asList("arm", ARM32_FOLDER, "armv7l", "armhf");
+    /** Permissions of the folder the library is written to on Linux and macOS. */
+    private static final String OWNER_ONLY = "rwx------";
     private static final int BUFFER_SIZE = 65536;
     private static final Object LOCK = new Object();
     private static boolean loaded;
@@ -183,11 +189,28 @@ final class NativeLibrary
                                                + "of " + platform + " (classifier natives-" + classifier(platform)
                                                + ")");
             }
-            final File folder = new File(System.getProperty("java.io.tmpdir"),
-                                         "b3dgs-adlmidi-" + version() + "-" + platform);
-            final File target = new File(folder, file);
-            extract(input, folder, target);
-            System.load(target.getAbsolutePath());
+            if (platform.startsWith(WINDOWS))
+            {
+                // The temporary folder of Windows is the one of the user, and a loaded library cannot be deleted
+                // there: the library is written once per version, and kept.
+                final File folder = new File(System.getProperty("java.io.tmpdir"),
+                                             "b3dgs-adlmidi-" + version() + "-" + platform);
+                final File target = new File(folder, file);
+                extract(input, folder, target);
+                System.load(target.getAbsolutePath());
+            }
+            else
+            {
+                final Path target = extractPrivate(input, file);
+                try
+                {
+                    System.load(target.toString());
+                }
+                finally
+                {
+                    deletePrivate(target);
+                }
+            }
         }
         catch (final IOException exception)
         {
@@ -214,6 +237,58 @@ final class NativeLibrary
             return WINDOWS;
         }
         return platform;
+    }
+
+    /**
+     * Writes the library to a new folder that only this user can read and write, for Linux and macOS, whose
+     * temporary folder may be shared between users: a folder of a known name could be created first by another
+     * user, who would then replace the library between its writing and its loading.
+     *
+     * @param input The library.
+     * @param file The file name of the library.
+     * @return The library file, alone in its folder: to delete with {@link #deletePrivate(Path)}.
+     * @throws IOException If the folder or the file cannot be written.
+     */
+    static Path extractPrivate(InputStream input, String file) throws IOException
+    {
+        final Set<PosixFilePermission> ownerOnly = PosixFilePermissions.fromString(OWNER_ONLY);
+        final Path folder = Files.createTempDirectory("b3dgs-" + NAME + "-",
+                                                      PosixFilePermissions.asFileAttribute(ownerOnly));
+        final Path target = folder.resolve(file).toAbsolutePath();
+        try
+        {
+            Files.copy(input, target);
+        }
+        catch (final IOException exception)
+        {
+            deletePrivate(target);
+            throw exception;
+        }
+        return target;
+    }
+
+    /**
+     * Deletes a library written by {@link #extractPrivate(InputStream, String)} and its folder: a library of Linux
+     * or macOS stays loaded without its file. A file that cannot be deleted stays in its folder, out of reach of
+     * the other users.
+     *
+     * @param target The library file.
+     */
+    static void deletePrivate(Path target)
+    {
+        try
+        {
+            Files.deleteIfExists(target);
+            final Path folder = target.getParent();
+            if (folder != null)
+            {
+                Files.deleteIfExists(folder);
+            }
+        }
+        catch (final IOException exception)
+        {
+            LOGGER.log(Level.FINE, "Unable to delete the extracted library", exception);
+        }
     }
 
     /**
